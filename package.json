@@ -1,14 +1,14 @@
 {
-  "name": "bb-plugin-project-activity-sort",
-  "version": "0.1.0",
+  "name": "bb-plugin-project-kit",
+  "version": "0.2.0",
   "type": "module",
   "engines": {
     "bb": ">=0.50",
     "bbPluginSdk": ">=0.6.157"
   },
   "bb": {
-    "name": "Project Activity Sort",
-    "description": "Automatically bumps projects to the top of the sidebar on new activity and opens the latest thread when clicking a project title.",
+    "name": "Project Kit",
+    "description": "Sorts sidebar projects by latest activity, opens the latest thread on project title click, and adds a Tasks kanban button to every project header.",
     "branding": {
       "icon": "Zap"
     },

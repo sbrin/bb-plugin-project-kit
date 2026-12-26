@@ -3,11 +3,66 @@ import {
   definePluginApp,
   experimental_useSidebarThreads,
   useBbNavigate,
+  useRpc,
   useSettings,
   type PluginSidebarThread,
 } from "@get-bb/plugin-sdk/app";
+import { toast } from "sonner";
+import type { rpcContract } from "./server";
 
-const STYLE_ATTR = "data-bb-plugin-project-activity-sort";
+const TITLE_STYLE_ATTR = "data-bb-plugin-project-kit-title";
+const TASKS_STYLE_ATTR = "data-bb-plugin-project-kit-tasks";
+const TASKS_BUTTON_ATTR = "data-project-kit-tasks-btn";
+
+const TASKS_BUTTON_CSS = `
+  button[${TASKS_BUTTON_ATTR}] {
+    position: relative;
+    margin: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    flex-shrink: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 6px;
+    background-color: transparent;
+    color: var(--subtle-foreground);
+    cursor: pointer;
+    outline: none;
+    transition: background-color 120ms ease, color 120ms ease;
+  }
+  button[${TASKS_BUTTON_ATTR}]:hover {
+    background-color: var(--state-hover);
+    color: var(--muted-foreground);
+  }
+  button[${TASKS_BUTTON_ATTR}]:active {
+    background-color: var(--state-active);
+  }
+  button[${TASKS_BUTTON_ATTR}]:focus-visible {
+    box-shadow: 0 0 0 2px var(--sidebar-ring, var(--ring, currentColor));
+  }
+  button[${TASKS_BUTTON_ATTR}] > svg {
+    width: 16px;
+    height: 16px;
+    flex: none;
+    pointer-events: none;
+  }
+  @media (max-width: 768px) and (pointer: coarse) {
+    button[${TASKS_BUTTON_ATTR}] {
+      width: 32px;
+      height: 36px;
+    }
+    button[${TASKS_BUTTON_ATTR}] > svg {
+      width: 20px;
+      height: 20px;
+    }
+  }
+`;
+
+const KANBAN_ICON_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M8 7v7"/><path d="M12 7v4"/><path d="M16 7v9"/></svg>';
 
 function isBusyThread(thread: PluginSidebarThread): boolean {
   return (
@@ -51,9 +106,37 @@ function pickLatestThreadId(
   return sorted[0]?.id ?? null;
 }
 
-function ProjectTitleClickHandler() {
+function createTasksButton(): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.setAttribute(TASKS_BUTTON_ATTR, "");
+  button.setAttribute("aria-label", "Open Tasks board");
+  button.title = "Open Tasks board";
+  button.innerHTML = KANBAN_ICON_SVG;
+  return button;
+}
+
+function syncTasksButtons(root: ParentNode): void {
+  const projects = root.querySelectorAll<HTMLElement>("[data-sidebar-project-id]");
+  for (const projectEl of projects) {
+    const controls = projectEl.querySelector<HTMLElement>("[data-sidebar-row-controls]");
+    if (!controls) continue;
+    if (controls.closest("[data-sidebar-project-id]") !== projectEl) continue;
+
+    const newThreadButton = controls.querySelector<HTMLButtonElement>(
+      'button[aria-label^="New thread in "]',
+    );
+    if (!newThreadButton) continue;
+    if (controls.querySelector(`button[${TASKS_BUTTON_ATTR}]`)) continue;
+
+    controls.insertBefore(createTasksButton(), newThreadButton);
+  }
+}
+
+function ProjectKitOverlay() {
   const { threads } = experimental_useSidebarThreads();
   const navigate = useBbNavigate();
+  const rpc = useRpc<typeof rpcContract>();
   const settings = useSettings();
 
   const enabled = settings.values?.openLatestThreadOnTitleClick !== false;
@@ -61,12 +144,16 @@ function ProjectTitleClickHandler() {
   threadsRef.current = threads;
   const navigateRef = useRef(navigate);
   navigateRef.current = navigate;
+  const rpcRef = useRef(rpc);
+  rpcRef.current = rpc;
+  const openingTasksRef = useRef(false);
 
+  // Click on the project title opens its latest thread.
   useEffect(() => {
     if (!enabled) return;
 
     const style = document.createElement("style");
-    style.setAttribute(STYLE_ATTR, "true");
+    style.setAttribute(TITLE_STYLE_ATTR, "true");
     style.textContent = `
       [data-sidebar-project-id] [data-sidebar-rename-row] span.truncate[title] {
         cursor: pointer;
@@ -123,12 +210,81 @@ function ProjectTitleClickHandler() {
     };
   }, [enabled]);
 
+  // Tasks button in every project header, placed left of the New thread button.
+  useEffect(() => {
+    const style = document.createElement("style");
+    style.setAttribute(TASKS_STYLE_ATTR, "true");
+    style.textContent = TASKS_BUTTON_CSS;
+    document.head.appendChild(style);
+
+    const openTasksForProject = async (bbProjectId: string) => {
+      if (openingTasksRef.current) return;
+      openingTasksRef.current = true;
+      try {
+        const result = await rpcRef.current.call("tasksProject", { bbProjectId });
+        if (result.trackerProjectId) {
+          navigateRef.current.toPluginPanel("tasks", {
+            subPath: `${result.trackerProjectId}?view=board`,
+          });
+          return;
+        }
+        toast.message("No Tasks project is linked to this project yet.", {
+          description: `Link one with: bb tasks project update <PREFIX> --link-bb-project ${bbProjectId}`,
+        });
+        navigateRef.current.toPluginPanel("tasks", { subPath: "all" });
+      } catch (error) {
+        toast.error("Could not open Tasks", {
+          description: error instanceof Error ? error.message : String(error),
+        });
+      } finally {
+        openingTasksRef.current = false;
+      }
+    };
+
+    let frame: number | null = null;
+    const scheduleSync = () => {
+      if (frame !== null) return;
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        syncTasksButtons(document);
+      });
+    };
+
+    const observer = new MutationObserver(scheduleSync);
+    observer.observe(document.body, { childList: true, subtree: true });
+    syncTasksButtons(document);
+    scheduleSync();
+
+    const onClickCapture = (event: MouseEvent) => {
+      if (event.button !== 0) return;
+      if (!(event.target instanceof Element)) return;
+      const button = event.target.closest<HTMLButtonElement>(`button[${TASKS_BUTTON_ATTR}]`);
+      if (!button) return;
+
+      event.preventDefault();
+      event.stopPropagation();
+
+      const projectEl = button.closest("[data-sidebar-project-id]");
+      const projectId = projectEl?.getAttribute("data-sidebar-project-id");
+      if (projectId) void openTasksForProject(projectId);
+    };
+
+    document.addEventListener("click", onClickCapture, true);
+    return () => {
+      document.removeEventListener("click", onClickCapture, true);
+      observer.disconnect();
+      if (frame !== null) cancelAnimationFrame(frame);
+      document.querySelectorAll(`button[${TASKS_BUTTON_ATTR}]`).forEach((node) => node.remove());
+      style.remove();
+    };
+  }, []);
+
   return null;
 }
 
 export default definePluginApp((app) => {
   app.slots.experimental_appOverlay({
     id: "project-title-click",
-    component: ProjectTitleClickHandler,
+    component: ProjectKitOverlay,
   });
 });

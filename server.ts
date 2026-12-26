@@ -1,4 +1,4 @@
-import { cliCommand, defineCli, type BbPluginApi } from "@get-bb/plugin-sdk";
+import { cliCommand, defineCli, defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
 const listPreferencesOutputSchema = z.object({
@@ -10,6 +10,28 @@ const listPreferencesOutputSchema = z.object({
 const setPreferenceOutputSchema = z.object({
   key: z.string(),
   value: z.unknown(),
+});
+
+const tasksProjectsOutputSchema = z.object({
+  projects: z.array(
+    z.object({
+      id: z.string(),
+      name: z.string(),
+      prefix: z.string(),
+      linkedBbProjectId: z.string().nullable(),
+    }),
+  ),
+});
+
+export const rpcContract = defineRpcContract({
+  tasksProject: {
+    input: z.object({ bbProjectId: z.string().min(1) }).strict(),
+    output: z.object({
+      trackerProjectId: z.string().nullable(),
+      trackerProjectName: z.string().nullable(),
+      trackerProjectPrefix: z.string().nullable(),
+    }),
+  },
 });
 
 function toEpochMs(value: unknown): number {
@@ -69,6 +91,23 @@ export default async function plugin(bb: BbPluginApi) {
       type: "boolean",
       label: "Open latest thread when clicking a project title",
       default: true,
+    },
+  });
+
+  bb.rpc.register(rpcContract, {
+    async tasksProject({ bbProjectId }) {
+      const { projects } = await bb.sdk.plugins.callRpc({
+        pluginId: "tasks",
+        method: "listProjects",
+        input: {},
+        outputSchema: tasksProjectsOutputSchema,
+      });
+      const linked = projects.find((project) => project.linkedBbProjectId === bbProjectId);
+      return {
+        trackerProjectId: linked?.id ?? null,
+        trackerProjectName: linked?.name ?? null,
+        trackerProjectPrefix: linked?.prefix ?? null,
+      };
     },
   });
 
@@ -206,7 +245,7 @@ export default async function plugin(bb: BbPluginApi) {
   bb.cli.register(
     defineCli({
       name: bb.pluginId,
-      summary: "Sort sidebar projects by latest thread activity",
+      summary: "Project Kit: sort projects by activity and open project Tasks",
       commands: {
         sort: cliCommand({
           summary: "Immediately sort all sidebar projects by latest activity",
