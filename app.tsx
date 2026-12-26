@@ -14,6 +14,16 @@ const TITLE_STYLE_ATTR = "data-bb-plugin-project-kit-title";
 const TASKS_STYLE_ATTR = "data-bb-plugin-project-kit-tasks";
 const TASKS_BUTTON_ATTR = "data-project-kit-tasks-btn";
 
+function tasksPanelHref(subPath: string): string {
+  const encodedSubPath = subPath
+    .split("/")
+    .filter((segment) => segment.length > 0)
+    .map((segment) => encodeURIComponent(segment))
+    .join("/");
+  const base = `/plugins/tasks/tasks`;
+  return encodedSubPath.length > 0 ? `${base}/${encodedSubPath}` : base;
+}
+
 const TASKS_BUTTON_CSS = `
   button[${TASKS_BUTTON_ATTR}] {
     position: relative;
@@ -147,6 +157,17 @@ function ProjectKitOverlay() {
   const rpcRef = useRef(rpc);
   rpcRef.current = rpc;
   const openingTasksRef = useRef(false);
+  const tasksLinkRef = useRef<HTMLAnchorElement | null>(null);
+
+  const openTasksPanel = (href: string) => {
+    const link = tasksLinkRef.current;
+    if (!link) {
+      window.location.assign(href);
+      return;
+    }
+    link.setAttribute("href", href);
+    link.click();
+  };
 
   // Click on the project title opens its latest thread.
   useEffect(() => {
@@ -223,15 +244,13 @@ function ProjectKitOverlay() {
       try {
         const result = await rpcRef.current.call("tasksProject", { bbProjectId });
         if (result.trackerProjectId) {
-          navigateRef.current.toPluginPanel("tasks", {
-            subPath: `${result.trackerProjectId}?view=board`,
-          });
+          openTasksPanel(tasksPanelHref(`${result.trackerProjectId}?view=board`));
           return;
         }
         toast.message("No Tasks project is linked to this project yet.", {
           description: `Link one with: bb tasks project update <PREFIX> --link-bb-project ${bbProjectId}`,
         });
-        navigateRef.current.toPluginPanel("tasks", { subPath: "all" });
+        openTasksPanel(tasksPanelHref("all"));
       } catch (error) {
         toast.error("Could not open Tasks", {
           description: error instanceof Error ? error.message : String(error),
@@ -279,7 +298,8 @@ function ProjectKitOverlay() {
     };
   }, []);
 
-  return null;
+  // Hidden anchor so BB's router handles navigation to the Tasks plugin panel.
+  return <a ref={tasksLinkRef} style={{ display: "none" }} aria-hidden="true" tabIndex={-1} />;
 }
 
 export default definePluginApp((app) => {
